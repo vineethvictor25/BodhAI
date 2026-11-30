@@ -24,6 +24,8 @@ It contains the agents, graph orchestration, provider integration, SQLite databa
 | [Final SQL approval](langgraph_impl/SQL_APPROVAL.md) | Review the effective query before business-data reads |
 | [Non-blocking reviews](langgraph_impl/NON_BLOCKING_REVIEWS.md) | Release the worker while users review; restart and capacity limits |
 | [Restart recovery](langgraph_impl/RESTART_RECOVERY.md) | Restore safe review checkpoints with renewed approval |
+| [Conversations and query threads](langgraph_impl/CONVERSATIONS.md) | Saved conversations, independent queries, retention and ownership |
+| [Native LangGraph persistence](langgraph_impl/LANGGRAPH_PERSISTENCE.md) | Durable per-query threads, planning checkpoints, retention and fresh approval |
 | [Configurable row security](langgraph_impl/ROW_SECURITY.md) | Per-source region/country/tenant rules, group attributes and activation |
 | [Direct protected reads](langgraph_impl/DIRECT_READS.md) | Source-side SQLite reads and bounded PII fallback |
 | [Selective PII copying](langgraph_impl/COPY_REDUCTION.md) | Required columns/keys and safe source conditions without weakening approval |
