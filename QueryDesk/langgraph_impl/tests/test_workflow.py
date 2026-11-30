@@ -232,7 +232,7 @@ class IndependentGraphTests(unittest.TestCase):
 
     def test_no_legacy_imports_in_any_source(self):
         permitted = set(sys.stdlib_module_names) | {
-            "langgraph_impl", "langgraph", "langchain_core", "langchain_openai", "dotenv", "openai", "pydantic", "fastapi", "starlette", "sqlalchemy", "sqlglot", "cryptography", "google", "oracledb", "requests", "httpx", "plotly", "matplotlib", "seaborn", "certifi", "snowflake", "pytds", "OpenSSL"}
+            "langgraph_impl", "langgraph", "langchain_core", "langchain_openai", "dotenv", "openai", "pydantic", "fastapi", "starlette", "sqlalchemy", "sqlglot", "cryptography", "google", "oracledb", "requests", "httpx", "plotly", "matplotlib", "seaborn", "PIL", "certifi", "snowflake", "pytds", "OpenSSL"}
         for source in APP.rglob("*.py"):
             if ".venv" in source.parts or "build" in source.parts:
                 continue
