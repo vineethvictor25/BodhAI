@@ -1,5 +1,7 @@
 # QueryDesk UI
 
+Planning and pending reviews now use [native LangGraph persistence](LANGGRAPH_PERSISTENCE.md). The existing **Restore review** action rechecks saved state and presents a renewed approval after a restart. Model settings display a recovery notice when enabled; new questions still receive independent threads.
+
 The [current architecture diagram](ARCHITECTURE.md) documents the deployed request flow. Follow the [role-specific knowledge guide](DOMAIN_KNOWLEDGE.md#quick-start-by-role) to assign owners, create drafts and publish reviewed definitions.
 
 Open **Domain knowledge** to maintain business definitions through a draft/review/publish lifecycle. Administrators assign owners and reviewers separately from data permissions. See [Domain knowledge](DOMAIN_KNOWLEDGE.md).
@@ -147,3 +149,7 @@ npm run test:e2e
 API tests are explicitly skipped if FastAPI has not been installed. Frontend verification requires the local Node dependencies. The Playwright test starts a temporary local API and sample SQLite database, serves the production frontend, and runs a deterministic workflow fixture; it does not read provider credentials or call an external model. Neither offline suite establishes live-model accuracy or bypasses provider quotas.
 
 Latest local verification: all 238 Python/API checks and 46 frontend checks passed; the production build, Python dependency scans and Playwright browser E2E passed; npm audit reported no vulnerabilities. The browser test creates a first administrator using a test-only setup token, submits a question, confirms tables, approves SQL, and verifies the result through the real local API and sample SQLite database using deterministic workflow behavior. It uses no external provider credentials. API tests also cover concurrent users in one process and persisted history/review recovery after restart. Multiple API processes are not tested or supported; see the readiness section above. External warehouse/server verification remains pending.
+
+## Saved conversations
+
+Use **New conversation** to start a new group; **New question** retains the current group. Each question has separate table/SQL reviews and a LangGraph thread. Reopen groups from the sidebar (or the mobile conversation selector), and delete a conversation to remove its query history/checkpoints and request cancellation. Include complete metrics, dates and filters in each question; implicit follow-up interpretation is not implemented. See [the conversation guide](CONVERSATIONS.md) for retention, migration and pagination.
