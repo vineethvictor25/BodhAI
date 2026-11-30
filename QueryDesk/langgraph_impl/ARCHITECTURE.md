@@ -51,7 +51,7 @@ See [Domain knowledge workspace](DOMAIN_KNOWLEDGE.md) for exact screen names, ro
 | Model integration | Per-agent `.env` model configuration, LangChain typed function calls, local contract validation and approved provider/data-handling policy. API keys are not prompt content. The orchestrator itself is application logic. |
 | Database adapters | SQLite, PostgreSQL, MySQL, SQL Server, Oracle, Snowflake, Redshift and BigQuery. Mapped SQL Server supports registered cross-database joins on one instance. Connector implementation is not evidence of live operator-specific warehouse verification. |
 | Access enforcement | Current source/domain/table/column scope, configurable row restrictions, PII protections, read-only query checks, approval fingerprints, timeouts, result limits and cancellation. Warehouse grants remain necessary. |
-| Persistence | Local SQLite application records contain accounts/sessions, query lifecycle/history, feedback, review checkpoints, domains and `dk_*` knowledge tables. Query retention and owner deletion remain separate from durable knowledge configuration. |
+| Persistence | Local SQLite application records contain accounts/sessions, query lifecycle/history, feedback, review envelopes, native `lg_*` graph checkpoints, domains and `dk_*` knowledge tables. Query retention and owner deletion remain separate from durable knowledge configuration. |
 | Operations | Process-local queue and latency/provider/warehouse metrics, token reporting and configurable concurrency/call budgets. Multiple API instances still require the deferred durable-coordination work. |
 
 Knowledge ownership never grants access to rows or PII. Neither user-written definitions nor LLM output can change security policy. Encryption and transport protections depend on reviewed configuration; the diagram does not imply that optional encryption is enabled for every deployment.
@@ -61,7 +61,8 @@ Knowledge ownership never grants access to rows or PII. Neither user-written def
 | File | Main responsibility |
 | --- | --- |
 | `api.py` | Authenticated endpoints, scoped source views, query jobs, reviews and service wiring. |
-| `workflow.py` | LangGraph orchestration, staged review pauses and safe continuation. |
+| `workflow.py` | LangGraph orchestration, staged review pauses, native planning checkpoint binding and safe continuation. |
+| `graph_persistence.py` | Owner/source-bound native saver, safe serialization, encryption, bounded history and lifecycle cleanup. |
 | `agents.py` / `contracts.py` | Specialized agent roles and locally validated handoffs. |
 | `domain_knowledge.py` | Knowledge contracts, assignments, immutable versions, review/publication, retrieval augmentation and API routes. |
 | `knowledge.py` / `pruning.py` | Domain routing, business context, example retrieval and column retention/recovery. |
@@ -83,3 +84,13 @@ The PNG and SVG are generated together from a repository-local renderer using th
 ```
 
 The renderer uses Windows Segoe UI fonts. Keep `docs/architecture/querydesk-current.mmd` synchronized when changing the architecture. Update this document when a future feature is actually implemented; do not present backlog features as deployed components.
+
+## Native persistence boundary
+
+Browser jobs use one server-owned LangGraph `thread_id` per query. Metadata/planning super-steps persist synchronously to the application records database. The review envelope and native reference must agree on restore; current access, metadata, limits and deadlines are rechecked. A fresh review version is issued instead of reusing old SQL approval.
+
+Execution/response segments have no graph saver and raw results are not native checkpoint content. Reusable thread state is not reusable execution authority. In-flight planning/execution replay and cross-question conversational memory remain outside this increment. See [Native LangGraph persistence](LANGGRAPH_PERSISTENCE.md).
+
+## Conversation boundary
+
+An owner/source-scoped conversation groups independent query jobs through `conversations` and `conversation_queries` in the records database. The query job ID remains the native LangGraph thread ID. Conversation grouping adds no shared graph state, execution approval or model context. Existing payload encryption and access checks remain in force; deletion/expiry covers memberships, query artifacts and checkpoints. See [the conversation architecture](CONVERSATIONS.md).
