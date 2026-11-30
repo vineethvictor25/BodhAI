@@ -9,6 +9,9 @@ from .config import APP_DIR,environment_values
 from .value_codec import dumps
 
 
+MAX_MODEL_PAYLOAD_BYTES = 2_000_000
+
+
 class EgressDenied(RuntimeError):
     def details(self):return {'kind':'egress_policy'}
 
@@ -66,7 +69,7 @@ class ModelPolicy:
             raise EgressDenied('This source classification cannot be sent to the selected model profile.')
         payload=instructions+'\n'+dumps(context)
         cap=profile.get('max_payload_bytes',65536)
-        if type(cap) is not int or not 1024<=cap<=1000000 or len(payload.encode())>cap:
+        if type(cap) is not int or not 1024<=cap<=MAX_MODEL_PAYLOAD_BYTES or len(payload.encode())>cap:
             raise EgressDenied('The model context exceeds the approved payload budget.')
         # Detection is deliberately conservative, local, and not a complete PII classifier.
         credentials=r'(?i)(?:\b(?:sk-|gsk_)[a-z0-9_-]{16,}|\bbearer\s+[a-z0-9._-]{16,}|\b(?:password|api[_ -]?key|secret)[\"\x27]?\s*[:=]\s*[\"\x27]?[a-z0-9_+/=-]{8,})'
