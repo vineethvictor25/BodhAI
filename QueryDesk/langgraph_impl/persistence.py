@@ -34,6 +34,11 @@ class ReviewStore:
                 CREATE INDEX IF NOT EXISTS query_lifecycle_expiry ON query_lifecycle(state,expires);
                 CREATE TABLE IF NOT EXISTS query_progress(query_id TEXT PRIMARY KEY,phase TEXT NOT NULL,
                     deadline REAL NOT NULL,payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,source TEXT NOT NULL,
+                    created REAL NOT NULL,expires REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS conversations_owner ON conversations(owner_id,created,id);
+                CREATE TABLE IF NOT EXISTS conversation_queries(query_id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS conversation_members ON conversation_queries(conversation_id,query_id);
                 CREATE TABLE IF NOT EXISTS query_submissions(owner_id TEXT NOT NULL,key_hash TEXT NOT NULL,
                     request_hash TEXT NOT NULL,access_stamp TEXT NOT NULL,query_id TEXT NOT NULL,expires REAL NOT NULL,
                     PRIMARY KEY(owner_id,key_hash));
@@ -55,6 +60,12 @@ class ReviewStore:
                 for key,payload in conn.execute('SELECT query_id,payload FROM query_progress').fetchall():
                     if not payload.startswith(PREFIX):
                         conn.execute('UPDATE query_progress SET payload=? WHERE query_id=?',(cipher.encrypt(exact_loads(payload),'progress:'+key),key))
+
+            from .graph_persistence import initialize_storage
+            initialize_storage(conn,cipher)
+            # Adopt existing owned live queries without copying questions or result data.
+            conn.execute("INSERT OR IGNORE INTO conversations SELECT id,owner_id,source,created,expires FROM query_lifecycle WHERE state='live' AND owner_id IS NOT NULL AND source IS NOT NULL AND expires>? AND id NOT IN (SELECT query_id FROM conversation_queries)",(self.clock(),))
+            conn.execute("INSERT OR IGNORE INTO conversation_queries SELECT q.id,q.id FROM query_lifecycle q JOIN conversations c ON c.id=q.id WHERE q.state='live' AND q.expires>?",(self.clock(),))
 
     @contextmanager
     def connect(self):
@@ -88,15 +99,26 @@ class ReviewStore:
         # an initial queued submission, so persist its identity without raw content.
         snapshot['question']='[Submission received; no reviewed question persisted yet]'
         snapshot.setdefault('value_encoding','exact-v2')
-        payload=self.cipher.encrypt(snapshot,'query:'+job['id']) if self.cipher and self.cipher.enabled else exact_dumps(snapshot)
         with self.connect() as conn:
             conn.execute('BEGIN IMMEDIATE')
             if identity:
                 previous=self._submission(conn,job['owner_id'],*identity,job['access_stamp'],self.clock())
                 if previous:return previous
             created=self.clock();expires=created+self.ttl
+            conversation=job.get('conversation_id')
+            if conversation:
+                row=conn.execute('SELECT expires FROM conversations WHERE id=? AND owner_id=? AND source=? AND expires>?',
+                    (conversation,job['owner_id'],job['source'],created)).fetchone()
+                if not row:raise ValueError('Conversation not found, expired or unavailable for this source.')
+                expires=min(expires,row[0])
+            else:
+                conversation=uuid.uuid4().hex
+                conn.execute('INSERT INTO conversations VALUES(?,?,?,?,?)',(conversation,job['owner_id'],job['source'],created,expires))
+            job['conversation_id']=snapshot['conversation_id']=conversation
+            payload=self.cipher.encrypt(snapshot,'query:'+job['id']) if self.cipher and self.cipher.enabled else exact_dumps(snapshot)
             conn.execute('INSERT INTO query_lifecycle VALUES(?,?,?,?,?,?,?)',(job['id'],job['owner_id'],job['source'],job['access_stamp'],created,expires,'live'))
             conn.execute('INSERT INTO queries VALUES(?,?)',(job['id'],payload))
+            conn.execute('INSERT INTO conversation_queries VALUES(?,?)',(job['id'],conversation))
             if identity:
                 conn.execute('INSERT INTO query_submissions VALUES(?,?,?,?,?,?)',(job['owner_id'],*identity,job['access_stamp'],job['id'],expires))
         return {'kind':'created','id':job['id']}
@@ -163,6 +185,9 @@ class ReviewStore:
                 raise ValueError("Encrypted records require the configured PII key")
             result=self.cipher.decrypt(row[0],'query:'+key)
         else:result=exact_loads(row[0])
+        with self.connect() as conn:
+            membership=conn.execute('SELECT conversation_id FROM conversation_queries WHERE query_id=?',(key,)).fetchone()
+        if membership:result['conversation_id']=membership[0]
         result.setdefault('value_encoding','legacy-v1')
         return result
 
@@ -189,6 +214,9 @@ class ReviewStore:
 
     @staticmethod
     def _erase(conn,keys,state):
+        from .graph_persistence import erase_storage
+        erase_storage(conn,keys)
+        conn.executemany('DELETE FROM conversation_queries WHERE query_id=?',[(key,) for key in keys])
         conn.executemany('DELETE FROM query_progress WHERE query_id=?',[(key,) for key in keys])
         conn.executemany("DELETE FROM feedback WHERE query_id=?",[(key,) for key in keys])
         conn.executemany("DELETE FROM queries WHERE id=?",[(key,) for key in keys])
@@ -204,6 +232,7 @@ class ReviewStore:
             conn.execute('BEGIN IMMEDIATE')
             keys=[row[0] for row in conn.execute("SELECT id FROM query_lifecycle WHERE owner_id=? AND state='live'",(owner,))]
             self._erase(conn,keys,'deleted')
+            conn.execute('DELETE FROM conversations WHERE owner_id=?',(owner,))
         return keys
 
     def maintenance(self):
@@ -211,10 +240,45 @@ class ReviewStore:
             conn.execute('BEGIN IMMEDIATE')
             keys=[row[0] for row in conn.execute("SELECT id FROM query_lifecycle WHERE state='live' AND expires<=? LIMIT 200",(self.clock(),))]
             self._erase(conn,keys,'expired')
+            conn.execute('DELETE FROM conversations WHERE expires<=? AND id NOT IN (SELECT conversation_id FROM conversation_queries)',(self.clock(),))
             # Unknown IDs can never be written by save_query; tombstones need not grow forever.
             conn.execute("DELETE FROM query_lifecycle WHERE state IN ('deleted','expired') AND expires<?",(self.clock()-7*86400,))
             conn.execute('DELETE FROM query_submissions WHERE expires<?',(self.clock()-7*86400,))
         return len(keys)
+
+    def conversation(self,key,owner):
+        with self.connect() as conn:
+            conn.row_factory=sqlite3.Row
+            row=conn.execute('SELECT * FROM conversations WHERE id=? AND owner_id=? AND expires>?',(key,owner,self.clock())).fetchone()
+        return dict(row) if row else None
+
+    def conversations(self,owner,stamp,offset=0,limit=30):
+        with self.connect() as conn:
+            conn.row_factory=sqlite3.Row
+            rows=conn.execute("""SELECT c.*,COUNT(q.id) AS query_count FROM conversations c
+                JOIN conversation_queries m ON m.conversation_id=c.id
+                JOIN query_lifecycle q ON q.id=m.query_id
+                WHERE c.owner_id=? AND c.expires>? AND q.state='live' AND q.expires>? AND q.access_stamp=?
+                GROUP BY c.id ORDER BY c.created DESC,c.id DESC LIMIT ? OFFSET ?""",
+                (owner,self.clock(),self.clock(),stamp,limit,offset)).fetchall()
+        return [dict(row) for row in rows]
+
+    def conversation_queries(self,key,owner,stamp,offset=0,limit=30):
+        with self.connect() as conn:
+            rows=conn.execute("""SELECT q.id FROM conversation_queries m
+                JOIN conversations c ON c.id=m.conversation_id JOIN query_lifecycle q ON q.id=m.query_id
+                WHERE c.id=? AND c.owner_id=? AND c.expires>? AND q.state='live' AND q.expires>? AND q.access_stamp=?
+                ORDER BY q.created,q.id LIMIT ? OFFSET ?""",(key,owner,self.clock(),self.clock(),stamp,limit,offset)).fetchall()
+        return [row[0] for row in rows]
+
+    def delete_conversation(self,key,owner):
+        with self.connect() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            if not conn.execute('SELECT 1 FROM conversations WHERE id=? AND owner_id=?',(key,owner)).fetchone():return None
+            keys=[row[0] for row in conn.execute('SELECT query_id FROM conversation_queries WHERE conversation_id=?',(key,))]
+            self._erase(conn,keys,'deleted')
+            conn.execute('DELETE FROM conversations WHERE id=?',(key,))
+        return keys
 
     def legacy_inventory(self,apply=False,purge=False):
         with self.connect() as conn:
