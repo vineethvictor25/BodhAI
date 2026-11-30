@@ -58,6 +58,7 @@ class LangGraphWorkflow:
         if not 1 <= max_attempts <= 10 or not 1 <= max_model_calls <= 200:
             raise ValueError("Use 1–10 SQL attempts and 1–200 model calls")
         self.database = database
+        self.checkpointer = None
         from .config import ModelConfig
         self.model_factory = model_factory or (lambda role: LangChainModel(config=ModelConfig.for_role(role)))
         self.max_attempts, self.max_model_calls = max_attempts, max_model_calls
@@ -67,11 +68,12 @@ class LangGraphWorkflow:
         if workspaces:
             self.knowledge.route("",database.allowed,requested=workspaces,soft=domain_hints)
 
-    def build_graph(self, on_event=None, confirm_tables=None,confirm_sql=None,*,review_mode=False,budget_calls=0,approved_manifest=None,model_cache=None):
+    def build_graph(self, on_event=None, confirm_tables=None,confirm_sql=None,*,review_mode=False,budget_calls=0,approved_manifest=None,model_cache=None,checkpointer=None):
         """Build a fresh request graph, including its private approval registry and budget.
 
         No keys, models, connections or approval capabilities are stored in graph state.
-        This graph intentionally has no checkpointer: execution approvals cannot be resumed.
+        Planning may use the bound native checkpointer; execution segments never do.
+        Execution approvals remain process-local and cannot be resumed from storage.
         """
         budget, approvals = Budget(self.max_model_calls), ApprovalRegistry()
         if not 0<=budget_calls<=self.max_model_calls:raise ValueError('Invalid resumed model-call budget')
@@ -297,7 +299,12 @@ class LangGraphWorkflow:
         builder.add_conditional_edges("orchestrator", lambda state: state["next_node"],
             {name: name for name in ("intent", "workspace", "schema", "columns", "sql", "validation", "execution", "response", "finalize",'pause_tables','pause_sql')})
         builder.add_edge("finalize", END)
-        return builder.compile()
+        return builder.compile(checkpointer=checkpointer)
+
+    def bind_checkpointer(self,checkpointer):
+        """Bind a server-owned job saver; never accept a client-selected thread."""
+        self.checkpointer=checkpointer
+        return self
 
     def ask(self, question, on_event=None, confirm_tables=None,confirm_sql=None):
         from .model_policy import guard_tracing
@@ -318,6 +325,13 @@ class LangGraphWorkflow:
         if type(checkpoint.get('version')) is not int or checkpoint['version']!=1 or checkpoint.get('limits')!={'attempts':self.max_attempts,'model_calls':self.max_model_calls}:
             raise ValueError('Checkpoint format or workflow limits changed; run the question again')
         state=deepcopy(checkpoint['state'])
+        if checkpoint.get('graph_checkpoint'):
+            if self.checkpointer is None:raise ValueError('Native checkpoint recovery requires its authorized saver')
+            native=self.checkpointer.restore_state(checkpoint['graph_checkpoint'])
+            from .value_codec import dumps
+            if dumps(native,sort_keys=True)!=dumps(state,sort_keys=True):
+                raise ValueError('Native graph checkpoint does not match the saved review envelope')
+            state=native
         kind=checkpoint['kind']
         if not isinstance(state,dict) or set(state)-set(GraphState.__annotations__):raise ValueError('Unknown checkpoint state fields')
         if kind not in {'tables','sql'} or state.get('pause')!=kind or state.get('status')!='running' or state.get('question')!=question or state.get('rows') is not None or type(state.get('queries')) is not list or state['queries'] or state.get('result') is not None:
@@ -343,7 +357,7 @@ class LangGraphWorkflow:
             proposal=manifest(self.database,Candidate.parse(state['candidate']),tables)
             if proposal['fingerprint']!=checkpoint['proposal']['fingerprint']:
                 raise ValueError('The saved execution plan changed; run the question again')
-        return {'state':state,'proposal':proposal,'kind':kind}
+        return {'state':state,'proposal':proposal,'kind':kind,**({'graph_checkpoint':checkpoint['graph_checkpoint']} if checkpoint.get('graph_checkpoint') else {})}
 
     def advance(self,question,*,state=None,decision=None,on_event=None):
         """Run until review or completion, retaining only plain artifacts between segments."""
@@ -379,16 +393,24 @@ class LangGraphWorkflow:
             initial['pause']=''
         models={}
         try:
+            saver=self.checkpointer if approved is None else None
             graph=self.build_graph(on_event=on_event,review_mode=True,budget_calls=initial['budget_calls'],
-                approved_manifest=approved,model_cache=models)
-            final=graph.invoke(initial,config={'recursion_limit':16*self.max_attempts+24})
+                approved_manifest=approved,model_cache=models,checkpointer=saver)
+            run_config={'recursion_limit':16*self.max_attempts+24}
+            if saver:
+                from langgraph.types import Overwrite
+                # Native reducers otherwise append the prior segment's path to its restored path.
+                initial['node_path']=Overwrite(initial['node_path'])
+                initial.update(result=None,error_info={})
+                run_config.update(saver.config())
+            final=graph.invoke(initial,config=run_config,**({'durability':'sync'} if saver else {}))
             if final.get('pause')=='tables':
                 info=final['schema_info']
                 proposal=self.table_proposal(info,final['routing'])
             elif final.get('pause')=='sql':
                 proposal=manifest(self.database,Candidate.parse(final['candidate']),final['schema_info']['selected_tables'])
             else:return {'result':final['result']}
-            return {'waiting':final['pause'],'state':final,'proposal':proposal}
+            return {'waiting':final['pause'],'state':final,'proposal':proposal,**({'graph_checkpoint':saver.reference()} if saver else {})}
         finally:
             for model in models.values():
                 close=getattr(model,'close',None)
