@@ -180,6 +180,31 @@ class EgressTests(unittest.TestCase):
         with patch.dict('os.environ',{'LANGSMITH_TRACING':'true'}):
             with self.assertRaises(EgressDenied):self.policy().check(settings,'sample',{})
 
+    def test_two_mb_payload_boundary_and_larger_config_are_enforced(self):
+        settings=ModelConfig(model='test',api_key='not-a-real-key')
+        policy=self.policy(max_payload_bytes=2_000_000)
+        # Serialized empty context is two bytes, plus the instruction separator.
+        policy.check(settings,'sample',{},'a'*(2_000_000-3))
+        with self.assertRaisesRegex(EgressDenied,'payload budget'):
+            policy.check(settings,'sample',{},'a'*(2_000_000-2))
+        with self.assertRaises(EgressDenied):
+            self.policy(max_payload_bytes=2_000_001).check(settings,'sample',{})
+
+    def test_payload_limit_counts_utf8_bytes_and_preserves_profile_defaults(self):
+        settings=ModelConfig(model='test',api_key='not-a-real-key')
+        self.policy(max_payload_bytes=1024).check(settings,'sample',{},'é'*510)
+        with self.assertRaises(EgressDenied):self.policy(max_payload_bytes=1024).check(settings,'sample',{},'é'*511)
+        with self.assertRaises(EgressDenied):self.policy().check(settings,'sample',{},'a'*70000)
+        self.policy(max_payload_bytes=2_000_000).check(settings,'sample',{},'a'*70000)
+
+    def test_larger_payload_cap_still_blocks_credentials_and_unapproved_pii(self):
+        settings=ModelConfig(model='test',api_key='not-a-real-key')
+        policy=self.policy(max_payload_bytes=2_000_000)
+        with self.assertRaisesRegex(EgressDenied,'credential'):
+            policy.check(settings,'sample',{'note':'a'*70000,'question':'password=secret1234'})
+        with self.assertRaisesRegex(EgressDenied,'personal information'):
+            policy.check(settings,'sample',{'note':'a'*70000,'question':'customer01@customers.example.test'})
+
     def test_http_redirects_do_not_forward_payload_to_another_destination(self):
         counts={'destination':0,'approved':0}
         class Destination(BaseHTTPRequestHandler):
