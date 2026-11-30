@@ -46,3 +46,8 @@ Checks cover restored table/SQL workflows against real SQLite results, preserved
 Historical verification for the restart-recovery increment: 118 backend/API tests and 20 frontend tests passed, the production frontend build passed, and the dependency check reported no broken requirements. These checks do not establish live warehouse behavior or independent security assurance.
 
 For the latest complete regression count, see [README verification](README.md#verification).
+
+
+## Native LangGraph planning checkpoints
+
+The existing restore-review flow now verifies durable native graph checkpoints as well as its review envelope. Each query has an isolated server-owned thread, with safe metadata history, bounded retention, current-access checks and configured encryption. Existing envelopes remain compatible. See [LangGraph persistence](LANGGRAPH_PERSISTENCE.md) for configuration, scope and the distinction between reusable state and fresh execution authority.
