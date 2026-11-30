@@ -5,7 +5,11 @@ export type QueryResult = {
   assumptions: string[]; workspaces: string[]; attempts: number; model_calls: number;
   example_ids: string[]; pruning: { original_columns?: number; prompt_columns?: number; kept_columns?: number };
 }
+export type Conversation = {id:string;source:string;created:number;expires:number;query_count?:number}
+export type ConversationPage = {conversations:Conversation[];next_offset:number|null}
+export type ConversationDetail = {conversation:Conversation;queries:QueryJob[];next_offset:number|null}
 export type QueryJob = {
+  conversation_id?:string;
   submission_replayed?:boolean;
   cancellation_requested?:boolean;
   id: string; question: string; workspace: string; model: string | null; source?: string;
@@ -18,6 +22,7 @@ export type QueryJob = {
 export type AppConfig = {
   app_name: string; dataset: string; table_count: number;
   job_cache_ttl_seconds?:number;history_retention_seconds?:number;history_stores_result_rows?:boolean;
+  workflow_persistence?:{enabled:boolean;backend:string;scope:string;checkpoint_limit:number;automatic_execution_replay:boolean};
   source?: string; sources?: { id: string; name: string; kind: string; configured: boolean }[];
   model: { configured: boolean; default: string | null; models: string[]; policy?:{allowed:boolean;message:string} };
   workspaces: { id: string; name?: string; description: string }[];
