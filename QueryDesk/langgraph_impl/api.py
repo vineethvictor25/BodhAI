@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from dotenv import dotenv_values
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -68,6 +68,7 @@ def safe_json(value):
 
 class QueryInput(BaseModel):
     model_config = ConfigDict(extra="forbid",str_strip_whitespace=True)
+    conversation_id: str | None = Field(default=None,pattern=r'^[0-9a-f]{32}$')
     question: str = Field(min_length=1,max_length=8000)
     workspace: str = Field(default="auto",min_length=1,max_length=100)
     source: str = Field(default="sample",pattern=r"^[a-z][a-z0-9_-]{0,49}$")
@@ -154,10 +155,12 @@ class GroupPolicy(BaseModel):
 
 class QueryJobs:
     """Bounded process-local workers; review waits retain only plain artifacts."""
-    def __init__(self,factory,records,max_jobs=50,max_pending=3,ttl=3600,confirmation_timeout=600,guard=None,workers=1,max_per_user=3):
+    def __init__(self,factory,records,max_jobs=50,max_pending=3,ttl=3600,confirmation_timeout=600,guard=None,workers=1,max_per_user=3,graph_persistence=True,checkpoint_limit=32):
         if not 1<=workers<=16 or not workers<=max_pending<=200 or not 1<=max_per_user<=50:
             raise ValueError('Invalid query worker, queue or per-user limits')
         self.factory,self.max_jobs,self.max_pending,self.ttl=factory,max_jobs,max_pending,ttl
+        if type(graph_persistence) is not bool or type(checkpoint_limit) is not int or not 4<=checkpoint_limit<=128:raise ValueError('Invalid LangGraph persistence configuration')
+        self.graph_persistence,self.checkpoint_limit=graph_persistence,checkpoint_limit
         self.max_per_user=max_per_user
         self.workers=workers
         self.metrics=Metrics()
@@ -251,7 +254,7 @@ class QueryJobs:
                 raise HTTPException(429,'Your unfinished query limit has been reached. Finish or cancel a query first.',headers={'Retry-After':'2'})
             self.controls[key]=Cancellation()
             self.jobs[key]={"id":key,"question":query.question,"workspace":query.workspace,"model":query.model,
-                "source":query.source,
+                "source":query.source,"conversation_id":query.conversation_id,
                 "owner_id":user_id,"access_stamp":stamp,
                 "status":"queued","created_at":now(),"started_at":None,"finished_at":None,
                 "events":[],"result":None,"error":None,"elapsed_seconds":0,"touched":time.monotonic()}
@@ -265,8 +268,9 @@ class QueryJobs:
                 self.queued_at[key]=time.monotonic()
                 self.pool.submit(self.run,key,query)
                 self.metrics.count('submitted')
-            except BaseException:
+            except BaseException as exc:
                 self.jobs.pop(key,None);self.controls.pop(key,None);self.queued_at.pop(key,None)
+                if isinstance(exc,ValueError):raise HTTPException(404,'Conversation not found or unavailable.') from None
                 raise
             return self.public(key)
 
@@ -283,6 +287,9 @@ class QueryJobs:
                         saved.update(status='recoverable' if recoverable else 'failed',confirmation=None,sql_approval=None,
                             recovery_available=recoverable,error=None if recoverable else 'The server restarted during an active or expired query. Execution may have started; run it again only after review.',finished_at=None if recoverable else now())
                         self.records.save_query(saved,**({} if recoverable else {'progress':None}))
+                        if not recoverable:
+                            from .graph_persistence import finish_storage
+                            finish_storage(self.records,key,purge=True)
                     saved['expires_at']=datetime.fromtimestamp(self.records.metadata(key)['expires'],timezone.utc).isoformat()
                     return encode(safe_json(saved))
                 raise HTTPException(404,"This query has expired or the server restarted. Run the question again.")
@@ -326,10 +333,21 @@ class QueryJobs:
             dead=[key for key,job in self.jobs.items() if job['status'] in {'completed','failed'} and not self.records.is_live(key)]
             for key in dead:del self.jobs[key]
 
+    def workflow(self,key,query,job):
+        workflow=self.factory(query,job['owner_id'],job['access_stamp'])
+        if self.graph_persistence and callable(getattr(workflow,'bind_checkpointer',None)):
+            from .graph_persistence import JobCheckpointSaver
+            def guard():
+                self.require_live(key)
+                if self.guard:self.guard(job['owner_id'],job['access_stamp'])
+            workflow.bind_checkpointer(JobCheckpointSaver(self.records,key,job['owner_id'],job['source'],job['access_stamp'],guard,self.checkpoint_limit))
+        return workflow
+
     @staticmethod
     def checkpoint(continuation,phase):
         # Deliberately omit decisions: a saved SQL approval is never executable authority.
         value={field:continuation[field] for field in ('state','deadline','kind','proposal','limits')}
+        if continuation.get('graph_checkpoint'):value['graph_checkpoint']=continuation['graph_checkpoint']
         if continuation.get('decision',{}).get('kind')=='tables':value['selection']=continuation['decision']['tables']
         # An edited candidate is not yet validated: never restore its old SQL approval.
         if continuation.get('decision',{}).get('kind')=='edit_sql':phase='running'
@@ -354,7 +372,7 @@ class QueryJobs:
             if checkpoint.get('phase')!=metadata['phase'] or checkpoint.get('deadline')!=metadata['deadline']:
                 raise HTTPException(409,'The saved checkpoint is inconsistent.')
             query=QueryInput(question=job['question'],workspace=job['workspace'],source=job['source'],model=job['model'])
-            restored=self.factory(query,job['owner_id'],job['access_stamp']).recover_review(query.question,checkpoint)
+            restored=self.workflow(key,query,job).recover_review(query.question,checkpoint)
             if self.guard:self.guard(job['owner_id'],job['access_stamp'])
             self.require_live(key)
             if time.time()>=metadata['deadline']:raise HTTPException(409,'This review expired while being restored.')
@@ -366,6 +384,7 @@ class QueryJobs:
             if restored['kind']=='tables':job.update(planned_tables=proposal['tables'],planned_sql=None,planned_parameters={})
             else:job.update(planned_sql=proposal['sql'],planned_parameters=proposal['parameters'])
             continuation={'state':restored['state'],'kind':restored['kind'],'proposal':proposal,'limits':checkpoint['limits'],'deadline':metadata['deadline']}
+            if restored.get('graph_checkpoint'):continuation['graph_checkpoint']=restored['graph_checkpoint']
             if not self.records.save_query(job,progress=self.checkpoint(continuation,'waiting')):raise HTTPException(404,'This query expired or was deleted.')
             self.jobs[key]=job
             self.controls[key]=Cancellation()
@@ -483,6 +502,8 @@ class QueryJobs:
             job.update(status='failed' if error else 'completed',error=error,confirmation=None,sql_approval=None,
                 finished_at=now(),touched=time.monotonic(),elapsed_seconds=round(time.monotonic()-job.get('timer',time.monotonic()),2))
             self.records.save_query(self.snapshot(key),progress=None)
+            from .graph_persistence import finish_storage
+            finish_storage(self.records,key,purge=job['status']=='failed')
             self.controls.pop(key,None)
             self.queued_at.pop(key,None)
             if not already_finished:self.metrics.count('cancelled' if job.get('cancellation_requested') else 'failed' if error else 'completed')
@@ -509,7 +530,7 @@ class QueryJobs:
             if continuation and time.time()>=continuation['deadline']:raise RuntimeError('Review expired while queued')
             if continuation and not self.records.save_query(self.snapshot(key),progress=self.checkpoint(continuation,'running')):
                 raise RuntimeError('This query expired or was deleted')
-            workflow=self.factory(query,job['owner_id'],job['access_stamp'])
+            workflow=self.workflow(key,query,job)
             def event(update):
                 self.require_live(key)
                 if self.guard:self.guard(job['owner_id'],job['access_stamp'])
@@ -532,6 +553,7 @@ class QueryJobs:
                 proposal={**outcome['proposal'],'version':uuid.uuid4().hex,'deadline':deadline,'timeout_seconds':max(0,deadline-time.time())}
                 self.continuations[key]={'state':outcome['state'],'deadline':deadline,'kind':outcome['waiting'],'proposal':proposal,
                     'limits':{'attempts':getattr(workflow,'max_attempts',None),'model_calls':getattr(workflow,'max_model_calls',None)}}
+                if outcome.get('graph_checkpoint'):self.continuations[key]['graph_checkpoint']=outcome['graph_checkpoint']
                 if outcome['waiting']=='tables':job.update(status='awaiting_confirmation',confirmation=proposal,planned_tables=proposal['tables'])
                 else:job.update(status='awaiting_sql_approval',sql_approval=proposal,planned_sql=proposal['sql'],planned_parameters=proposal['parameters'])
                 if not self.records.save_query(self.snapshot(key),progress=self.checkpoint(self.continuations[key],'waiting')):
@@ -569,6 +591,7 @@ def create_app(database=None,workflow_factory=None,record_path=None,confirmation
     setup_token=str(values.get('AUTH_SETUP_TOKEN') or '')
     if setup_token and not 32<=len(setup_token)<=256:
         raise ValueError('AUTH_SETUP_TOKEN must contain 32–256 characters')
+    if str(values.get('LANGGRAPH_PERSISTENCE_ENABLED','true')).lower() not in {'true','false','1','0'}:raise ValueError('LANGGRAPH_PERSISTENCE_ENABLED must be true or false')
     cookie_flag=str(values.get('AUTH_COOKIE_SECURE','false')).lower()
     if cookie_flag not in {'true','false','1','0'}:
         raise ValueError('AUTH_COOKIE_SECURE must be true or false')
@@ -690,7 +713,9 @@ def create_app(database=None,workflow_factory=None,record_path=None,confirmation
             max_attempts=int(values.get('QUERY_MAX_SQL_ATTEMPTS',3)),max_model_calls=int(values.get('QUERY_MAX_MODEL_CALLS',40)))
 
     jobs=QueryJobs(factory,records,confirmation_timeout=confirmation_timeout,guard=security.check,
-        workers=int(values.get('QUERY_WORKERS',1)),max_pending=int(values.get('QUERY_MAX_PENDING',3)),max_per_user=int(values.get('QUERY_MAX_PER_USER',3)))
+        workers=int(values.get('QUERY_WORKERS',1)),max_pending=int(values.get('QUERY_MAX_PENDING',3)),max_per_user=int(values.get('QUERY_MAX_PER_USER',3)),
+        graph_persistence=str(values.get('LANGGRAPH_PERSISTENCE_ENABLED','true')).lower() in {'true','1'},
+        checkpoint_limit=int(values.get('LANGGRAPH_CHECKPOINT_LIMIT',32)))
     visualizations=VisualizationService(int(values.get('VISUALIZATION_MAX_MODEL_CALLS',3)),allowed_renderers=[name.strip() for name in values.get('VISUALIZATION_RENDERERS','plotly,matplotlib,seaborn').split(',') if name.strip()])
 
     @asynccontextmanager
@@ -855,6 +880,8 @@ def create_app(database=None,workflow_factory=None,record_path=None,confirmation
             "model":configuration(source),"workspaces":[{"id":name,"name":data.get("name",name.replace('_',' ').title()),"description":data["description"]}
                 for name,data in business.catalog["workspaces"].items()],
             "job_cache_ttl_seconds":jobs.ttl,"history_retention_seconds":records.ttl,"history_stores_result_rows":records.store_rows,
+            'workflow_persistence':{'enabled':jobs.graph_persistence,'backend':'sqlite','scope':'planning_and_review',
+                'checkpoint_limit':jobs.checkpoint_limit,'automatic_execution_replay':False},
             'execution_capabilities':database.execution_capabilities(),
             "suggestions":[
                 {"title":"The big picture","question":"How many orders were placed in each month?","workspace":"sales","icon":"trend"},
@@ -939,6 +966,38 @@ def create_app(database=None,workflow_factory=None,record_path=None,confirmation
         except (ValueError,RuntimeError,OSError):
             raise HTTPException(503,"Domain suggestions could not be generated. Check model settings or create a domain manually.") from None
 
+    def owned_conversation(key,user,check_source=True):
+        conversation=records.conversation(key,user['id'])
+        if not conversation:raise HTTPException(404,'Conversation not found or expired.')
+        if check_source:open_source(conversation['source'],user)
+        return conversation
+
+    @app.get('/api/conversations')
+    def list_conversations(request:Request,offset:int=Query(0,ge=0,le=1000000),limit:int=Query(30,ge=1,le=100)):
+        user=request.state.user
+        values=records.conversations(user['id'],security.stamp(user),offset,limit+1)
+        return {'conversations':values[:limit],'next_offset':offset+limit if len(values)>limit else None}
+
+    @app.get('/api/conversations/{conversation_id}')
+    def get_conversation(conversation_id:str,request:Request,offset:int=Query(0,ge=0,le=1000000),limit:int=Query(30,ge=1,le=100)):
+        user=request.state.user
+        conversation=owned_conversation(conversation_id,user)
+        keys=records.conversation_queries(conversation_id,user['id'],security.stamp(user),offset,limit+1)
+        values=[]
+        for key in keys[:limit]:
+            try:values.append(own_job(key,user))
+            except HTTPException as error:
+                if error.status_code not in {403,404}:raise
+        return {'conversation':conversation,'queries':values,'next_offset':offset+limit if len(keys)>limit else None}
+
+    @app.post('/api/conversations/{conversation_id}/delete')
+    def delete_conversation(conversation_id:str,request:Request):
+        # Deletion remains available to the owner after source access is revoked.
+        keys=records.delete_conversation(conversation_id,request.state.user['id'])
+        if keys is None:raise HTTPException(404,'Conversation not found.')
+        jobs.erase(keys);visualizations.erase(keys)
+        return {'deleted_count':len(keys)}
+
     @app.post("/api/queries",status_code=202)
     def submit(query:QueryInput,request:Request):
         user=request.state.user
@@ -946,6 +1005,9 @@ def create_app(database=None,workflow_factory=None,record_path=None,confirmation
         stamp=security.stamp(user)
         replayed=jobs.replay(query,user['id'],stamp,key)
         if replayed is not None:return replayed
+        if query.conversation_id:
+            conversation=owned_conversation(query.conversation_id,user)
+            if conversation['source']!=query.source:raise HTTPException(409,'Start a new conversation to use a different data source.')
         _,business=open_source(query.source,user)
         if query.workspace!="auto" and query.workspace not in business.catalog["workspaces"]:
             raise HTTPException(422,"Choose a workspace in the selected source.")
