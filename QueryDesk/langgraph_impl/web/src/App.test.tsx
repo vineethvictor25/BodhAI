@@ -245,11 +245,54 @@ describe('Query workspace', () => {
     expect(JSON.parse(String(options?.body))).toEqual({ question: 'How many orders are there?', workspace: 'sales', model: null, source: 'sample' })
   })
 
+  it('keeps later questions in the selected conversation and starts a separate one explicitly',async()=>{
+    const cid='c'.repeat(32)
+    const fetchMock=vi.fn(async(url:string,options?:RequestInit)=>({ok:true,json:async()=>{
+      if(url==='/api/config')return CONFIG
+      if(url.startsWith('/api/conversations?'))return {conversations:[],next_offset:null}
+      if(url==='/api/queries')return {...JOB,id:crypto.randomUUID().replaceAll('-',''),question:JSON.parse(String(options?.body)).question,conversation_id:cid}
+      return JOB
+    }}))
+    vi.stubGlobal('fetch',fetchMock);render(<App/>)
+    await screen.findByRole('button',{name:/The big picture/})
+    const ask=async(text:string)=>{await userEvent.type(screen.getByLabelText('Ask your data a question'),text);await userEvent.click(screen.getByRole('button',{name:'Run question'}));await waitFor(()=>expect((screen.getByLabelText('Ask your data a question') as HTMLTextAreaElement).value).toBe(''))}
+    await ask('Count all orders')
+    await ask('Count completed orders')
+    let bodies=fetchMock.mock.calls.filter(([url])=>url==='/api/queries').map(([,options])=>JSON.parse(String(options?.body)))
+    expect(bodies[0].conversation_id).toBeUndefined();expect(bodies[1].conversation_id).toBe(cid)
+    expect((screen.getByLabelText('Data source') as HTMLSelectElement).disabled).toBe(true)
+    await userEvent.click(screen.getByRole('button',{name:'New conversation'}))
+    await ask('Count customers')
+    bodies=fetchMock.mock.calls.filter(([url])=>url==='/api/queries').map(([,options])=>JSON.parse(String(options?.body)))
+    expect(bodies[2].conversation_id).toBeUndefined()
+  })
+
+  it('reopens conversation history from the server and deletes the entire conversation',async()=>{
+    const cid='c'.repeat(32),conversation={id:cid,source:'sample',created:1700000000,expires:1900000000,query_count:1}
+    const fetchMock=vi.fn(async(url:string,options?:RequestInit)=>({ok:true,json:async()=>{
+      if(url==='/api/config')return CONFIG
+      if(url.startsWith('/api/conversations?'))return {conversations:[conversation],next_offset:null}
+      if(url.endsWith('/delete'))return {deleted_count:1}
+      if(url.startsWith('/api/conversations/'+cid))return {conversation,queries:[{...JOB,conversation_id:cid}],next_offset:null}
+      return JOB
+    }}))
+    vi.stubGlobal('fetch',fetchMock);render(<App/>)
+    const listing=await screen.findByLabelText('Saved conversations')
+    await userEvent.click(listing.querySelector('button')!)
+    await screen.findByText('There are 25 orders.')
+    expect(fetchMock.mock.calls.some(([url])=>url==='/api/queries')).toBe(false)
+    const confirm=vi.spyOn(window,'confirm').mockReturnValue(true)
+    await userEvent.click(screen.getByRole('button',{name:'Delete conversation'}))
+    await waitFor(()=>expect(fetchMock.mock.calls.some(([url])=>url===`/api/conversations/${cid}/delete`)).toBe(true))
+    await waitFor(()=>expect(screen.queryByText('There are 25 orders.')).toBeNull())
+    confirm.mockRestore()
+  })
+
   it('shows service errors with a working reconnect action', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Service unavailable')))
     render(<App />)
     await screen.findByText(/The data service is unavailable/)
     await userEvent.click(screen.getByRole('button', { name: 'Reconnect' }))
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url])=>url==='/api/config')).toHaveLength(2))
   })
 })
