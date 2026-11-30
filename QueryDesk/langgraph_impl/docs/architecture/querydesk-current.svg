@@ -163,9 +163,9 @@
 <text x="1124" y="1711" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="400" fill="#5b6d80">Protected reads, PII/row scope and configured TLS</text>
 <rect x="1840" y="1530" width="680" height="225" rx="18" fill="#fff" stroke="#2768a7" stroke-width="2"/>
 <text x="1864" y="1552" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="29" font-weight="700" fill="#2768a7">Application state + operations</text>
-<text x="1864" y="1606" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="400" fill="#5b6d80">SQLite accounts, sessions, query and knowledge records</text>
-<text x="1864" y="1641" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="400" fill="#5b6d80">History retention, feedback and safe review checkpoints</text>
-<text x="1864" y="1676" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="400" fill="#5b6d80">Owner checks and access-policy revocation</text>
+<text x="1864" y="1606" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="23" font-weight="400" fill="#5b6d80">SQLite accounts, conversations, query and knowledge records</text>
+<text x="1864" y="1641" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="400" fill="#5b6d80">Native LangGraph planning threads + review recovery</text>
+<text x="1864" y="1676" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="400" fill="#5b6d80">Owner scope, TTL, encryption and policy revocation</text>
 <text x="1864" y="1711" dominant-baseline="text-before-edge" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="400" fill="#5b6d80">Stage latency, provider usage and execution metrics</text>
 <polyline points="1300,1143 1300,1205 1040,1205 1040,1644 1100,1644" fill="none" stroke="#2768a7" stroke-width="3"/>
 <polygon points="1100.00,1644.00 1087.71,1650.71 1087.71,1637.29" fill="#2768a7"/>
