@@ -54,3 +54,7 @@ Known LangChain/LangSmith tracing enablement flags are rejected. The SDK client 
 ## Remaining work
 
 Since Phase A, [SQL approval](SQL_APPROVAL.md), [non-blocking reviews](NON_BLOCKING_REVIEWS.md), [review recovery](RESTART_RECOVERY.md), [row security](ROW_SECURITY.md) and [direct protected reads](DIRECT_READS.md) have been added. Classified-PII processing retains bounded local handling. Selective/streaming PII work, live warehouse verification, in-flight/distributed recovery, measured capacity and independent semantic verification remain open. One workflow segment executes at a time. These changes do not establish production readiness or general model accuracy.
+
+### Model request byte limits
+
+Each model profile can set `max_payload_bytes` from 1,024 through **2,000,000 bytes (2 MB)**, counting serialized instructions and context in UTF-8. Profiles that omit it retain the 65,536-byte default. The active approved local OpenAI and Groq profiles have been set to 2,000,000 bytes; example profiles retain their smaller defaults and existing approval settings. Changing the byte cap does not grant PII transmission or bypass credential, source, sender, tracing or transport checks. Provider token/context limits still apply independently; a byte allowance is not a token allowance. Restart a backend running older validator code after this upgrade.
