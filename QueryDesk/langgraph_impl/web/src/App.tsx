@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { ArrowDown, ArrowRight, ArrowUp, BookOpen, Box, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, Database, Layers3, Lightbulb, LoaderCircle, MessageSquareText, Plus, RotateCcw, Search, Settings2, ShieldCheck, Sparkles, Table2, TrendingUp, Users, Wallet, X } from 'lucide-react'
-import { request, RequestError, displayValue, type Account, type AppConfig, type Metric, type QueryJob, type Table } from './api'
+import { request, RequestError, displayValue, type Account, type Conversation, type ConversationPage, type ConversationDetail, type AppConfig, type Metric, type QueryJob, type Table } from './api'
 import { TableConfirmation, SQLApproval, RestoreReview, Feedback, QueryActions } from './ReviewControls'
 import Domains from './Domains'
 import KnowledgeWorkspace from './KnowledgeWorkspace'
@@ -9,10 +9,12 @@ import AccessAdmin from './AccessAdmin'
 import QueryResults from './QueryResults'
 import Operations from './Operations'
 import Visualization from './Visualization'
+import './Conversations.css'
 
 type View = 'query' | 'data' | 'metrics' | 'domains' | 'access' | 'operations' | 'knowledge'
 type Job = QueryJob & { expired?: boolean }
 const label = (value: string) => value.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())
+const conversationLabel = (created:number) => new Date(created*1000).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})
 const modelLabel = (value: string | null) => value?.replace('openai/', '').replace('gpt-oss-', 'GPT-OSS ').replace(/(\d+)b$/, '$1B') || 'Configured model'
 
 function initialJobs(historyKey:string): Job[] {
@@ -79,6 +81,14 @@ export default function App({user,onSignOut}:{user?:Account;onSignOut?:()=>Promi
   const [connectionError, setConnectionError] = useState('')
   const [reload, setReload] = useState(0)
   const [jobs, setJobs] = useState<Job[]>(()=>initialJobs(historyKey))
+  const conversationKey='querydesk-conversation-v1:'+(user?.id||'component-test')
+  const [conversationId,setConversationId]=useState<string|null>(null)
+  const [conversations,setConversations]=useState<Conversation[]>([])
+  const [conversationOffset,setConversationOffset]=useState<number|null>(null)
+  const [messageOffset,setMessageOffset]=useState<number|null>(null)
+  const [loadingConversation,setLoadingConversation]=useState(false)
+  const [historyError,setHistoryError]=useState('')
+  const historyEpoch=useRef(0)
   const [view, setView] = useState<View>('query')
   const [draft, setDraft] = useState('')
   const [scope, setScope] = useState('auto')
@@ -96,6 +106,39 @@ export default function App({user,onSignOut}:{user?:Account;onSignOut?:()=>Promi
   const pollDelay=useRef(850)
   const submissionAttempt=useRef<{body:string;key:string}|null>(null)
   const pending = jobs.some(job => ['queued','running','awaiting_confirmation','awaiting_sql_approval'].includes(job.status))
+
+  async function refreshConversations(offset=0){
+    try{
+      const page=await request<ConversationPage>(`/api/conversations?offset=${offset}`)
+      if(!Array.isArray(page.conversations))return
+      setConversations(old=>offset?[...old,...page.conversations.filter(c=>!old.some(v=>v.id===c.id))]:page.conversations)
+      setConversationOffset(page.next_offset);setHistoryError('')
+    }catch(error){setHistoryError((error as Error).message)}
+  }
+  async function openConversation(id:string,offset=0){
+    const epoch=++historyEpoch.current
+    setLoadingConversation(true);setHistoryError('');setSendError('')
+    try{
+      const page=await request<ConversationDetail>(`/api/conversations/${id}?offset=${offset}`)
+      if(epoch!==historyEpoch.current)return
+      setConversationId(id);setSource(page.conversation.source);setScope('auto');setView('query');setDraft('')
+      setMessageOffset(page.next_offset)
+      setJobs(old=>offset?[...old,...page.queries.filter(q=>!old.some(v=>v.id===q.id))].sort((a,b)=>a.created_at.localeCompare(b.created_at)):page.queries)
+      try{localStorage.setItem(conversationKey,id)}catch{/* Optional selection cache. */}
+    }catch(error){if(epoch===historyEpoch.current)setHistoryError((error as Error).message)}
+    finally{if(epoch===historyEpoch.current)setLoadingConversation(false)}
+  }
+  useEffect(()=>{
+    void refreshConversations()
+    try{const id=localStorage.getItem(conversationKey);if(id&&/^[a-f0-9]{32}$/.test(id))void openConversation(id)}catch{/* Optional selection cache. */}
+    return()=>{historyEpoch.current++}
+  },[conversationKey])
+  async function deleteConversation(){
+    if(!conversationId||!window.confirm('Delete this conversation, its queries, checkpoints and feedback? Backups are managed separately.'))return
+    setDeletingHistory(true)
+    try{await request(`/api/conversations/${conversationId}/delete`,{method:'POST',body:'{}'});newConversation();await refreshConversations()}
+    catch(error){setHistoryError((error as Error).message)}finally{setDeletingHistory(false)}
+  }
 
   useEffect(() => {
     let alive = true
@@ -118,7 +161,7 @@ export default function App({user,onSignOut}:{user?:Account;onSignOut?:()=>Promi
   async function deleteHistory(){
     if(!window.confirm('Delete your saved query history and its feedback from this app? Backups are managed separately.'))return
     setDeletingHistory(true);setSendError('')
-    try{await request('/api/history/clear',{method:'POST',body:'{}'});setJobs([])}catch(error){setSendError((error as Error).message)}finally{setDeletingHistory(false)}
+    try{await request('/api/history/clear',{method:'POST',body:'{}'});setJobs([]);newConversation();setConversations([]);setConversationOffset(null)}catch(error){setSendError((error as Error).message)}finally{setDeletingHistory(false)}
   }
 
   useEffect(() => {
@@ -156,27 +199,33 @@ export default function App({user,onSignOut}:{user?:Account;onSignOut?:()=>Promi
   useEffect(() => { const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setSettings(false) }; window.addEventListener('keydown', close); return () => window.removeEventListener('keydown', close) }, [])
 
   const submit = useCallback(async (question = draft, workspace = scope, chosenModel: string | null = model || null, chosenSource = source) => {
-    if (!question.trim() || sending || pending) return
+    if (!question.trim() || sending || pending || loadingConversation) return
     setSending(true); setSendError(''); setView('query')
     try {
-      const body=JSON.stringify({ question: question.trim(), workspace, model: chosenModel, source: chosenSource })
+      const body=JSON.stringify({ question: question.trim(), workspace, model: chosenModel, source: chosenSource, ...(conversationId?{conversation_id:conversationId}:{}) })
       if(submissionAttempt.current?.body!==body)submissionAttempt.current={body,key:crypto.randomUUID()}
       const job = await request<Job>('/api/queries', { method: 'POST',headers:{'Idempotency-Key':submissionAttempt.current.key},body })
       submissionAttempt.current=null
+      if(job.conversation_id){setConversationId(job.conversation_id);try{localStorage.setItem(conversationKey,job.conversation_id)}catch{/* Optional selection cache. */}}
+      void refreshConversations()
       setJobs(old => old.some(item=>item.id===job.id)?old.map(item=>item.id===job.id?job:item):[...old, job]); setDraft('')
     } catch (error) { setSendError((error as Error).message) }
     finally { setSending(false) }
-  }, [draft, scope, model, sending, pending, source])
+  }, [draft, scope, model, sending, pending, source, conversationId, loadingConversation])
 
   const selectSuggestion = (question: string, workspace: string) => { setDraft(question); setScope(workspace); setView('query'); setTimeout(() => input.current?.focus(), 0) }
   const newQuestion = () => { submissionAttempt.current=null;setDraft(''); setSendError(''); setView('query'); setTimeout(() => input.current?.focus(), 0) }
+  function newConversation(){
+    historyEpoch.current++;setLoadingConversation(false);setConversationId(null);setMessageOffset(null);setJobs([]);setHistoryError('');newQuestion()
+    try{localStorage.removeItem(conversationKey)}catch{/* Optional selection cache. */}
+  }
   const filteredTables = tables.filter(table => `${table.table} ${table.columns.map(c => c.name).join(' ')}`.toLowerCase().includes(search.toLowerCase()))
   const filteredMetrics = metrics.filter(metric => `${metric.name} ${metric.definition}`.toLowerCase().includes(search.toLowerCase()))
 
   return <div className="app-shell">
     <aside className="sidebar">
       <a className="brand" href="#" onClick={event => { event.preventDefault(); setView('query') }} aria-label="QueryDesk home"><span className="brand-mark"><MessageSquareText size={23} strokeWidth={1.8} /></span><span>QueryDesk<span className="brand-caption">YOUR DATA, WITH CLARITY</span></span></a>
-      <button className="new-query" onClick={newQuestion}><Plus size={17} />New question<span className="shortcut">↵</span></button>
+      <button className="new-query" disabled={pending||sending||loadingConversation} onClick={newQuestion}><Plus size={17} />New question<span className="shortcut">↵</span></button>
       <div className="nav-label">WORKSPACE</div>
       <nav aria-label="Main navigation">
         <button className={view === 'query' ? 'active' : ''} onClick={() => setView('query')}><MessageSquareText size={17} />Query workspace</button>
@@ -185,6 +234,13 @@ export default function App({user,onSignOut}:{user?:Account;onSignOut?:()=>Promi
         <button className={view==='knowledge'?'active':''} onClick={()=>setView('knowledge')}><BookOpen size={17}/>Domain knowledge</button>
         {user?.role==='admin'&&<><button className={view === 'domains' ? 'active' : ''} onClick={() => setView('domains')}><Layers3 size={17} />Business domains</button><button className={view === 'access' ? 'active' : ''} onClick={()=>setView('access')}><ShieldCheck size={17}/>Access and security</button><button className={view === 'operations' ? 'active' : ''} onClick={()=>setView('operations')}><Clock3 size={17}/>Operations</button></>}
       </nav>
+      <section className="conversation-nav"><div className="recent-heading"><span className="nav-label">CONVERSATIONS</span></div>
+      <button className="text-button" disabled={pending||sending||loadingConversation} onClick={newConversation}><Plus size={14}/>New conversation</button>
+      <div className="recent-list" aria-label="Saved conversations">{conversations.map(c=><button key={c.id} aria-pressed={conversationId===c.id} disabled={pending||sending||loadingConversation} onClick={()=>void openConversation(c.id)}><MessageSquareText size={13}/><span><strong>{conversationLabel(c.created)}</strong><small>{c.source} · {c.query_count} questions</small></span></button>)}</div>
+      {conversationOffset!==null&&<button className="text-button" onClick={()=>void refreshConversations(conversationOffset)}>More conversations</button>}
+      {loadingConversation&&<p role="status">Loading conversation…</p>}
+      {conversationId&&<button className="text-button" disabled={sending||loadingConversation||deletingHistory} onClick={()=>void deleteConversation()}>Delete conversation</button>}
+      </section>
       <div className="recent-heading"><span className="nav-label">RECENT QUESTIONS</span>{jobs.length > 0 && <button className="clear-history" disabled={pending} onClick={() => setJobs([])}>Hide list</button>}</div>
       <button className="text-button history-delete" disabled={pending||deletingHistory} onClick={()=>void deleteHistory()}>Delete saved history</button>
       <div className="recent-list">{jobs.length ? jobs.slice(-12).reverse().map(job => <button key={job.id} title={job.question} onClick={() => { setView('query'); setTimeout(() => document.getElementById(`query-${job.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60) }}><MessageSquareText size={13} /><span>{job.question}</span></button>) : <p>Your questions will appear here.<br />A useful thought is a good start.</p>}</div>
@@ -194,15 +250,18 @@ export default function App({user,onSignOut}:{user?:Account;onSignOut?:()=>Promi
     <main className="main-panel">
       <header className="topbar"><div className="breadcrumb"><Layers3 size={15} /><span>Workspace</span><ChevronRight size={13} /><strong>{view === 'query' ? 'Ask your data' : view === 'data' ? 'Data explorer' : view === 'domains' ? 'Business domains' : view === 'access' ? 'Access and security' : view === 'operations' ? 'Operations' : view === 'knowledge' ? 'Domain knowledge' : 'Metric guide'}</strong></div>
         <div className="topbar-actions"><span className="data-status"><span className={`connection-dot ${!config ? 'offline' : ''}`} />{user?user.username:config ? 'Data connected' : 'Connecting'}</span>{onSignOut&&<button className="text-button" onClick={()=>void onSignOut()}>Sign out</button>}<button className="icon-button" aria-label="Query preferences" onClick={() => setSettings(!settings)}><Settings2 size={17} /></button></div>
-        {settings && <section className="settings-popover" aria-label="Query preferences"><div><strong>Query preferences</strong><button className="icon-button" aria-label="Close preferences" onClick={() => setSettings(false)}><X size={16} /></button></div><label htmlFor="model-choice">Model</label><select id="model-choice" value={model} onChange={e => setModel(e.target.value)}><option value="">Default · {modelLabel(config?.model.default || null)}</option>{config?.model.models.map(value => <option key={value} value={value}>{modelLabel(value)}</option>)}</select><p>Applies to new questions. Your existing answers stay unchanged.</p></section>}
+        {settings && <section className="settings-popover" aria-label="Query preferences"><div><strong>Query preferences</strong><button className="icon-button" aria-label="Close preferences" onClick={() => setSettings(false)}><X size={16} /></button></div><label htmlFor="model-choice">Model</label><select id="model-choice" value={model} onChange={e => setModel(e.target.value)}><option value="">Default · {modelLabel(config?.model.default || null)}</option>{config?.model.models.map(value => <option key={value} value={value}>{modelLabel(value)}</option>)}</select><p>Applies to new questions. Your existing answers stay unchanged.</p>{config?.workflow_persistence?.enabled&&<p>Query planning is saved for restart recovery. Restored SQL always needs a current execution approval.</p>}</section>}
       </header>
-      <div className="source-toolbar"><label htmlFor="data-source">Data source</label><select id="data-source" value={source} disabled={pending || sending} onChange={event => { setSource(event.target.value); setScope('auto') }}><option value="sample">Retail sample · SQLite</option>{sources.filter(item => item.id !== 'sample').map(item => <option key={item.id} value={item.id}>{item.name} · {item.kind}{item.configured ? '' : ' (not configured)'}</option>)}</select><button disabled={testingSource || !config} onClick={async () => { setTestingSource(true); setSourceStatus(''); try { await request(`/api/sources/${source}/test`, { method: 'POST', body: '{}' }); setSourceStatus('Connection verified') } catch (error) { setSourceStatus((error as Error).message) } finally { setTestingSource(false) } }}>Test connection</button>{sourceStatus && <span role="status">{sourceStatus}</span>}</div>
+      <div className="source-toolbar"><label htmlFor="data-source">Data source</label><select id="data-source" value={source} disabled={pending || sending || loadingConversation || !!conversationId} onChange={event => { setSource(event.target.value); setScope('auto') }}><option value="sample">Retail sample · SQLite</option>{sources.filter(item => item.id !== 'sample').map(item => <option key={item.id} value={item.id}>{item.name} · {item.kind}{item.configured ? '' : ' (not configured)'}</option>)}</select><button disabled={testingSource || !config} onClick={async () => { setTestingSource(true); setSourceStatus(''); try { await request(`/api/sources/${source}/test`, { method: 'POST', body: '{}' }); setSourceStatus('Connection verified') } catch (error) { setSourceStatus((error as Error).message) } finally { setTestingSource(false) } }}>Test connection</button>{sourceStatus && <span role="status">{sourceStatus}</span>}</div>
 
+      <div className="conversation-mobile"><label htmlFor="open-conversation">Open conversation</label><select id="open-conversation" value={conversationId||''} disabled={pending||sending||loadingConversation} onChange={e=>{if(e.target.value)void openConversation(e.target.value);else newConversation()}}><option value="">New conversation</option>{conversationId&&!conversations.some(c=>c.id===conversationId)&&<option value={conversationId}>Current conversation</option>}{conversations.map(c=><option key={c.id} value={c.id}>{conversationLabel(c.created)} · {c.source}</option>)}</select><button disabled={pending||sending||loadingConversation} onClick={newConversation}>Start fresh</button>{conversationOffset!==null&&<button onClick={()=>void refreshConversations(conversationOffset)}>More</button>}{conversationId&&<button disabled={sending||loadingConversation||deletingHistory} onClick={()=>void deleteConversation()}>Delete</button>}</div>
+      {historyError&&<div role="alert" className="history-error">{historyError}<button className="text-button" onClick={()=>void refreshConversations()}>Refresh conversations</button></div>}
       {connectionError && <div className="connection-alert" role="alert"><CircleHelp size={17} /><span>The data service is unavailable. {connectionError}</span><button onClick={() => setReload(value => value + 1)}>Reconnect</button></div>}
       {config?.model.policy&&!config.model.policy.allowed&&<div className="connection-alert" role="status">Model processing is blocked by policy. {config.model.policy.message}</div>}
       {config && !config.model.configured && <div className="connection-alert" role="alert"><CircleHelp size={17} /><span>Configure a model and API key in the app’s local .env file before running a question.</span></div>}
 
       {view === 'query' ? <>
+        <p className="conversation-note">{conversationId?'This conversation groups independent queries.':'Your next question starts a new conversation.'} Include the full metric, filters and dates in each question. Start a new conversation to change data source.</p>
         <div className={`query-scroll ${jobs.length ? 'with-results' : ''}`}>
           {!jobs.length ? <div className="welcome">
             <div className="welcome-badge"><span className="tiny-spark"><Sparkles size={13} /></span>A little curiosity. A lot of clarity.</div>
@@ -214,7 +273,7 @@ export default function App({user,onSignOut}:{user?:Account;onSignOut?:()=>Promi
               return <button className="suggestion" key={suggestion.title} onClick={() => selectSuggestion(suggestion.question, suggestion.workspace)}><span className={`suggestion-icon ${suggestion.icon}`}><Icon size={18} /></span><span className="suggestion-title">{suggestion.title}</span><span className="suggestion-question">{suggestion.question}</span><ArrowRight className="suggestion-arrow" size={16} /></button>
             })}</div>
             <div className="welcome-trust"><ShieldCheck size={14} />Your questions explore data. They never change it.</div>
-          </div> : <div className="query-feed"><div className="feed-intro"><span className="eyebrow">YOUR QUERY WORKSPACE</span><h1>From questions to clarity.</h1><p>Answers grounded in your data, with the work shown.</p></div>{jobs.map(job => <QueryCard key={job.id} job={job} onRefine={suggestion=>{setDraft(job.question+' '+suggestion);setScope(job.workspace);setModel(job.model||'');setSource(job.source||'sample');setTimeout(()=>input.current?.focus(),0)}} onRestored={restored=>setJobs(old=>old.map(item=>item.id===restored.id?restored:item))} onEdit={()=>{setDraft(job.question);setScope(job.workspace);setModel(job.model||'');setSource(job.source||'sample');setTimeout(()=>input.current?.focus(),0)}} disabled={pending || sending} retry={old => submit(old.question, old.workspace, old.model, old.source || 'sample')} />)}<div ref={bottom} /></div>}
+          </div> : <div className="query-feed"><div className="feed-intro"><span className="eyebrow">YOUR QUERY WORKSPACE</span><h1>From questions to clarity.</h1><p>Answers grounded in your data, with the work shown. Each question has its own review and execution thread.</p></div>{messageOffset!==null&&conversationId&&<button disabled={loadingConversation} onClick={()=>void openConversation(conversationId,messageOffset)}>Load more questions</button>}{jobs.map(job => <QueryCard key={job.id} job={job} onRefine={suggestion=>{setDraft(job.question+' '+suggestion);setScope(job.workspace);setModel(job.model||'');setSource(job.source||'sample');setTimeout(()=>input.current?.focus(),0)}} onRestored={restored=>setJobs(old=>old.map(item=>item.id===restored.id?restored:item))} onEdit={()=>{setDraft(job.question);setScope(job.workspace);setModel(job.model||'');setSource(job.source||'sample');setTimeout(()=>input.current?.focus(),0)}} disabled={pending || sending} retry={old => submit(old.question, old.workspace, old.model, old.source || 'sample')} />)}<div ref={bottom} /></div>}
         </div>
         <div className="composer-area"><form className="composer" onSubmit={event => { event.preventDefault(); void submit() }}><label className="sr-only" htmlFor="question">Ask your data a question</label><textarea id="question" ref={input} value={draft} maxLength={8000} onChange={event => setDraft(event.target.value)} placeholder="What would you like to know about your data?" onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit() } }} rows={2} />
           <div className="composer-bottom"><div className="scope-control"><Layers3 size={14} /><select aria-label="Business domain" title="A relevance hint; other permitted tables can be proposed" value={scope} onChange={e => setScope(e.target.value)}><option value="auto">Auto domain</option>{config?.workspaces.map(item => <option key={item.id} value={item.id}>{item.name || label(item.id)}</option>)}</select><ChevronDown size={12} /></div><div className="send-controls"><span>{pending ? 'Finishing your current question' : 'Enter to ask'}</span><button className="send-button" type="submit" disabled={!draft.trim() || pending || sending || !config?.model.configured} aria-label="Run question">{sending ? <LoaderCircle className="spin" size={17} /> : <ArrowUp size={19} />}</button></div></div>
