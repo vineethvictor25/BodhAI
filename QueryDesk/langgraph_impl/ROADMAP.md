@@ -10,6 +10,8 @@ Delivery order: shared storage contracts → PostgreSQL control store → multip
 
 ## Delivered enhancements
 
+Implemented: [native LangGraph planning persistence](LANGGRAPH_PERSISTENCE.md), using owner/source-bound per-query threads, synchronous checkpoints, safe JSON serialization, bounded history, encryption/TTL/delete integration and legacy-compatible review recovery. In-flight model/execution replay, conversation memory and distributed coordination remain deferred.
+
 Implemented: [business-owned domain knowledge](DOMAIN_KNOWLEDGE.md), with separate maintenance assignments, validated JSON import, optional metadata-only AI drafts, immutable revisions, reviewer publication, rollback/retirement, permission-filtered generation context and atomic approval invalidation. Metadata validation is not automated business-result verification; graph/vector storage and feedback learning remain deferred.
 
 Implemented: [synthetic analytics lab](ANALYTICS_LAB.md) with 20 tables, 399,408 rows, a combined local source, separate related SQLite databases, SQL Server seed/mapping artifacts and 12 verified reference queries. Native SQL Server deployment remains an operator step; predictive fixtures do not add model training or federation.
@@ -68,3 +70,6 @@ Future work: independent business review of held-out expectations and optional h
 The current UI deployment is single-API-process only. Before multi-instance operation, implement a shared durable job queue, atomic work/review claims, distributed single-use approval consumption, cross-process cancellation and bounded retry behavior. Then test separate users across workers, duplicate submissions, restart/failover during waiting and executing phases, queue saturation, rate-limit sharing, and stale/uncertain execution recovery. Add privacy-safe queue/provider/database telemetry and operational runbooks for graceful shutdown, backups, restore and key rotation. A shared application SQLite file alone does not provide these coordination guarantees.
 
 Also implemented: operator-configured profiles for all eight registered engine kinds, source selection/testing, and persisted business domains created manually, supplied by developer JSON or proposed by AI for review. UI domains guide relevance rather than strictly restricting tables. Additional source-permitted tables can be proposed for confirmation. See `SOURCES_AND_DOMAINS.md`; live external-server verification is still pending.
+
+- Implemented: persistent owner-scoped conversations containing separate query/LangGraph threads, server-side reopening and cascading deletion. See [conversations](CONVERSATIONS.md).
+- Future: permission-aware follow-up resolution and bounded conversational summaries. Grouping does not yet provide conversational memory.
