@@ -1,5 +1,7 @@
 # Standalone LangChain and LangGraph NLQ to SQL
 
+[Native LangGraph persistence](LANGGRAPH_PERSISTENCE.md) now saves browser-job planning state under server-owned per-query threads, with existing ownership, expiry and configured encryption. Review recovery revalidates state and requires renewed approval; warehouse execution and result cells are never automatically checkpointed/replayed.
+
 See [Current architecture and request flow](ARCHITECTURE.md) for the implemented application and [Domain knowledge quick start](DOMAIN_KNOWLEDGE.md#quick-start-by-role) for administrator, owner and reviewer instructions.
 
 ![Current QueryDesk architecture](docs/architecture/querydesk-current.png)
@@ -201,3 +203,7 @@ Tests cover real graph execution and joins, SQL and execution repair, local cont
 The Playwright browser test runs the production frontend against an isolated local API, temporary sample SQLite database and deterministic workflow; it does not use external provider credentials. It verifies administrator setup, table confirmation, SQL approval and the displayed result. It is separate from frontend component tests and does not establish live-model accuracy or multi-process safety. Held-out evaluation reports result correctness plus a strict SQL/reference match diagnostic; see [ENHANCEMENTS.md](ENHANCEMENTS.md).
 
 Current local verification: 238 Python/API tests, 46 frontend tests, one browser E2E test, a successful production build, clean Python dependency checks and no npm audit findings. See [TEST_AND_SECURITY_REPORT.md](TEST_AND_SECURITY_REPORT.md) for the full run and security review. This does not establish live warehouse compatibility, multi-process safety or general model accuracy.
+
+## Conversations
+
+[Conversations](CONVERSATIONS.md) group independent per-question LangGraph threads, with server-side history, reopening, deletion and current-access checks. Earlier messages are not sent to the model as conversational memory.
