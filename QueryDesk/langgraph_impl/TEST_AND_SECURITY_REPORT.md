@@ -1,6 +1,46 @@
 # End-to-End Test and Security Review
 
-## Latest feature verification — 17 November 2026
+## Pre-push verification — 30 November 2026
+
+Reviewed native LangGraph planning persistence, owner-scoped conversations with separate query threads, and support for model-policy payload caps up to 2,000,000 UTF-8 bytes. No blocking issue was identified in this change review; the deployment and provider limitations documented below remain applicable.
+
+| Check | Recorded result |
+| --- | --- |
+| Full backend regression suite | PASS — 320 tests. |
+| Frontend component suite | PASS — 53 tests across eight files. |
+| Production build and browser acceptance | PASS — reviewed SQL execution, visualization, knowledge publication, conversation creation/reload/deletion, and desktop/mobile navigation. |
+| Python dependency consistency | PASS — `pip check` found no broken requirements. |
+| Changed-file credential scan | PASS — 31 selected source, test, example-configuration and documentation files; no configured credentials or provider/private-key patterns found. Documented placeholder connection passwords were reviewed as examples. |
+| Publish scope | Only QueryDesk changes are selected. Private `.env`, approved local model policy, records, datasets, logs, generated runtime files, videos and unrelated local projects are excluded. |
+
+Regression models were scripted, with local HTTP fixtures where relevant. This run does not certify live model-provider responses, external warehouse execution, provider-side retention or production security. The 2 MB setting is a supported per-profile ceiling, independent of provider token limits; public example profiles retain their smaller defaults and unapproved status. Conversation grouping does not yet supply earlier messages as model memory. Execution approvals remain fresh and native checkpoints contain planning metadata rather than executed result rows.
+
+## Conversations verification — 24 November 2026
+
+| Check | Recorded result |
+| --- | --- |
+| Full backend regression suite | PASS — 317 tests, including 13 conversation-specific tests and native persistence/recovery coverage. |
+| Final frontend component suite | PASS — 53 tests across eight files. |
+| Production build and browser acceptance | PASS — reviewed query/chart/knowledge flows plus separate conversation creation, reopening, reload, desktop/mobile selection and conversation deletion. |
+| Isolation and lifecycle | Verified separate native thread IDs per question, independent cancellation/SQL review, owner/source/access boundaries, idempotency, migration, pagination, fixed conversation expiry and cascading deletion with late-write rejection. |
+
+Automated models were deterministic fixtures; these checks do not certify live provider responses or remote warehouse behavior. Conversations organize existing query snapshots without supplying prior messages as model memory. See [the conversation guide](CONVERSATIONS.md) for scope, deployment and retention.
+
+## Native LangGraph persistence verification — 24 November 2026
+
+| Check | Recorded result |
+| --- | --- |
+| Full backend regression suite | PASS — 304 tests, including 17 native persistence tests and existing restart-recovery coverage. |
+| Frontend component tests | PASS — 51 tests. |
+| Production build and browser acceptance | PASS — persistence-enabled backend with scripted model responses. |
+| Dependency consistency | PASS — `pip check` found no broken requirements. |
+| Persistence boundaries | Verified per-query thread isolation, owner/source/access checks, restart restore, native/envelope integrity, bounded history, exact-number serialization, encryption/migration, expiry/deletion, blocked-job cleanup and rejection of execution/result persistence. |
+
+Planning uses native LangGraph checkpoints in the existing records database. Safe review restoration requires renewed authorization; interrupted warehouse execution is not automatically replayed. CLI runs remain ephemeral by default, and this does not introduce conversational memory or multi-instance coordination. See [the persistence guide](LANGGRAPH_PERSISTENCE.md). No live model-provider or remote warehouse behavior was certified by these automated tests.
+
+Earlier dated reports below remain historical evidence.
+
+## Feature verification — 17 November 2026
 
 The domain knowledge workspace is implemented locally. The following checks were completed for that implementation; the documentation/diagram update itself changes no application behavior.
 
