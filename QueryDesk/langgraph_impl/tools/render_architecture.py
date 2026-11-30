@@ -115,7 +115,7 @@ text(1100,1237,'SHARED SERVICES AND ENFORCED BOUNDARIES',26,NAVY,True)
 card(1100,1290,680,180,'Business knowledge',['Built-in JSON + published, versioned domain definitions','Concepts, metrics, rules, relationships and SQL examples','Lexical / BM25 retrieval; current-access mapping checks'])
 card(1840,1290,680,180,'Approved LLM providers',['Per-agent model configuration through .env','LangChain typed tool calls and local handoff validation','Provider policy checks; credentials stay server-side'])
 card(1100,1530,680,225,'Connectors + databases / warehouses',['SQLite, PostgreSQL, MySQL, SQL Server and Oracle','Snowflake, Redshift and BigQuery','Mapped SQL Server joins across one server instance','Protected reads, PII/row scope and configured TLS'])
-card(1840,1530,680,225,'Application state + operations',['SQLite accounts, sessions, query and knowledge records','History retention, feedback and safe review checkpoints','Owner checks and access-policy revocation','Stage latency, provider usage and execution metrics'])
+card(1840,1530,680,225,'Application state + operations',['SQLite accounts, conversations, query and knowledge records','Native LangGraph planning threads + review recovery','Owner scope, TTL, encryption and policy revocation','Stage latency, provider usage and execution metrics'])
 
 # Explicit warehouse I/O path follows the protected execution boundary.
 arrow([(1300,1143),(1300,1205),(1040,1205),(1040,1644),(1100,1644)],BLUE,3)
