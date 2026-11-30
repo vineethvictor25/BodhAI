@@ -5,6 +5,7 @@ The name BodhAI is inspired by the Sanskrit word “Bodha” (बोध), meanin
 
 This repository will evolve alongside my AI learning journey, bringing together concepts, code experiments, mini-projects, and practical implementations — from the fundamentals of GenAI to advanced agentic systems.
 
+######  QueryDesk application  #####
 
 QueryDesk is an AI-powered analytics application that turns plain-English questions into validated SQL, clear answers and interactive visualizations across multiple data sources.
 Built with LangGraph, FastAPI and React, it combines specialized agents, business-domain knowledge, persistent conversations, SQL approval and configurable data-access controls.
