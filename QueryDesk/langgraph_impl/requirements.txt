@@ -1,5 +1,6 @@
 # Complete server installation: application, API, TLS and every registered connector.
 langgraph==1.2.21
+langgraph-checkpoint==4.3.1
 langchain-openai==1.7.4
 python-dotenv==1.2.4
 fastapi>=0.115,<1.0
@@ -35,3 +36,6 @@ google-auth>=2.14,<3
 plotly==7.1.0
 matplotlib==3.11.2
 seaborn==0.13.2
+
+# Architecture renderer also uses Pillow directly (already present in the lock).
+Pillow==13.0.0
