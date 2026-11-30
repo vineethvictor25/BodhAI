@@ -45,3 +45,9 @@ flowchart TB
     classDef current fill:#ffffff,stroke:#2768a7,color:#153452
     class TABLES,APPROVE,REVIEW,PUBLISHED approval
     class UI,WEB,API,JOB,ORCH,INTENT,SCHEMA,CONTEXT,COLUMNS,SQL,VALIDATE,EXECUTE,RESPONSE,RESULT,VIS,CHART,DB,STATE,POLICY,FILTER,BUILTIN current
+
+    CHECKPOINTS["Native LangGraph planning checkpoints: per-query threads, ownership, expiry and encryption"] -. "Safe planning state; no execution replay" .-> ORCH
+    CHECKPOINTS -. "Verified review reference" .-> JOB
+
+    CONVERSATIONS["Owner + source scoped conversations<br/>Each question has a separate query job/thread"]
+    JOB -. "grouping; no shared execution authority" .-> CONVERSATIONS
